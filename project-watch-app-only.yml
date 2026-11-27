@@ -1,0 +1,57 @@
+# Device smoke build when the signing team has not granted the WidgetKit App Group.
+# Same Watch app ID and health permission, with no extension or shared container.
+name: BodyStressWatchAppOnly
+options:
+  minimumXcodeGenVersion: 2.46.0
+  deploymentTarget:
+    watchOS: '27.0'
+settings:
+  base:
+    SWIFT_VERSION: '6.0'
+    MARKETING_VERSION: '0.3.0'
+    CURRENT_PROJECT_VERSION: '1'
+    DEVELOPMENT_TEAM: ''
+    CODE_SIGN_STYLE: Automatic
+packages:
+  BodyStress:
+    path: .
+targets:
+  Body Stress:
+    type: application
+    platform: watchOS
+    attributes:
+      SystemCapabilities:
+        com.apple.HealthKit:
+          enabled: 1
+    sources:
+      - Watch/App
+      - Watch/Shared
+    dependencies:
+      - package: BodyStress
+        product: BodyStressHealthKit
+      - package: BodyStress
+        product: BodyStressTimeline
+    settings:
+      base:
+        PRODUCT_NAME: Body Stress
+        PRODUCT_BUNDLE_IDENTIFIER: local.bacta.bodystress
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Watch/Config/AppOnly-Info.plist
+      properties:
+        CFBundleDisplayName: Body Stress
+        WKApplication: true
+        WKWatchOnly: true
+        NSHealthShareUsageDescription: Body Stress reads Recovery HRV, heart rate, physical effort, sleep, and workouts to show a private timeline on this Watch.
+    entitlements:
+      path: Watch/Config/AppOnly.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.healthkit.background-delivery: true
+schemes:
+  Body Stress:
+    build:
+      targets:
+        Body Stress: all
+    run:
+      config: Debug

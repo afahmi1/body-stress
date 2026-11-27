@@ -1,0 +1,21 @@
+.build/
+DerivedData/
+*.xcresult
+*.xcuserstate
+xcuserdata/
+.DS_Store
+.swiftpm/
+# Health data never goes in source control.
+ledger/
+*.sqlite*
+*.csv
+inputs*.json
+parity-*.json
+__pycache__/
+
+# Machine-specific Apple Health database location.
+replay/local_paths.py
+replay/health.sqlite
+# Regenerate with XcodeGen: xcodegen generate --spec project.yml
+BodyStressWatch.xcodeproj/
+BodyStressWatchAppOnly.xcodeproj/
