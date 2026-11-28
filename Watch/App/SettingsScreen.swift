@@ -1,4 +1,10 @@
+import BodyStressCore
 import SwiftUI
+
+func trackingHourLabel(_ hour: Int) -> String {
+    Date(timeIntervalSince1970: Double(hour) * 3600)
+        .formatted(Date.FormatStyle(time: .shortened, timeZone: TimeZone(secondsFromGMT: 0)!))
+}
 
 struct SettingsScreen: View {
     let model: WatchModel
@@ -10,14 +16,19 @@ struct SettingsScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                eyebrow("PAUSE RECORDING", style.tint)
+                hourPicker("From", isStart: false)
+                hourPicker("Until", isStart: true)
+                Text("Body Stress won’t read or score Health data in this window (local Watch time). Apple Watch keeps recording as usual. Changing it updates your history. Recorded sleep is always excluded.")
+                    .font(.footnote).foregroundStyle(style.muted)
                 if model.ready && !model.isPreview {
                     eyebrow("WATCH DATA", style.tint)
                     Group {
                         if let check = model.lastChecked {
                             Text("Last check: \(check.formatted(date: .abbreviated, time: .shortened))")
                         }
-                        if let saved = model.newestHRV {
-                            Text("Newest HRV ended: \(saved.formatted(date: .abbreviated, time: .shortened))")
+                        if let saved = model.newestDaytimeHRV {
+                            Text("Newest daytime HRV ended: \(saved.formatted(date: .abbreviated, time: .shortened))")
                         }
                         if model.backgroundUnavailable { Text("Some background updates aren’t available. Open the app to refresh.") }
                     }
@@ -81,6 +92,19 @@ struct SettingsScreen: View {
         }
         .stressScreen(style)
         .navigationTitle("Settings")
+    }
+
+    private func hourPicker(_ label: String, isStart: Bool) -> some View {
+        let other = isStart ? model.hours.end : model.hours.start
+        return Picker(label, selection: Binding(get: { isStart ? model.hours.start : model.hours.end }, set: { value in
+            if isStart { model.setTrackingHours(start: value, end: model.hours.end) }
+            else { model.setTrackingHours(start: model.hours.start, end: value) }
+        })) {
+            ForEach((0..<24).filter { $0 != other }, id: \.self) { hour in
+                Text(trackingHourLabel(hour)).tag(hour)
+            }
+        }
+        .pickerStyle(.navigationLink)
     }
 
     private func choice<Thumbnail: View>(_ title: String, selected: Bool, @ViewBuilder preview: () -> Thumbnail) -> some View {

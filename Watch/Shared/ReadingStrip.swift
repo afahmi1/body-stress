@@ -49,20 +49,26 @@ struct ReadingStrip: View {
     let bands: [ReadingBand]
     let accent: Color
     var classic = false
+    var pulseOnly: Set<Int> = []
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: bands.count > 24 ? 1 : 3) {
+        HStack(alignment: .bottom, spacing: bands.count > 16 ? 2 : 3) {
             ForEach(bands.indices, id: \.self) { i in
                 let band = bands[i]
                 let color = band.color(in: scheme, accent: accent, classic: classic)
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(band == .postWorkout ? color.opacity(0.30) : color)
-                    .overlay {
-                        if band == .postWorkout { RoundedRectangle(cornerRadius: 1).strokeBorder(color) }
-                    }
-                    .frame(height: band.height)
-                    .frame(maxWidth: .infinity)
+                if pulseOnly.contains(i) {
+                    Circle().strokeBorder(.secondary, lineWidth: 1)
+                        .frame(width: 3, height: 3).frame(maxWidth: .infinity)
+                } else {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(band == .postWorkout ? color.opacity(0.30) : color)
+                        .overlay {
+                            if band == .postWorkout { RoundedRectangle(cornerRadius: 1).strokeBorder(color) }
+                        }
+                        .frame(height: band.height)
+                        .frame(maxWidth: .infinity)
+                }
             }
         }
         .frame(height: 18, alignment: .bottom)

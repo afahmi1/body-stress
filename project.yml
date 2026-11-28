@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: '6.0'
-    MARKETING_VERSION: '0.3.0'
-    CURRENT_PROJECT_VERSION: '1'
+    MARKETING_VERSION: '0.4.1'
+    CURRENT_PROJECT_VERSION: '3'
     BODY_STRESS_APP_GROUP: &bodyStressGroup group.local.bacta.bodystress
     DEVELOPMENT_TEAM: ''
     CODE_SIGN_STYLE: Automatic
@@ -42,6 +42,8 @@ targets:
     info:
       path: Watch/Config/App-Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Body Stress
         WKApplication: true
         WKWatchOnly: true
@@ -74,6 +76,8 @@ targets:
     info:
       path: Watch/Config/Widget-Info.plist
       properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleDisplayName: Body Stress
         BodyStressAppGroup: $(BODY_STRESS_APP_GROUP)
         NSExtension:

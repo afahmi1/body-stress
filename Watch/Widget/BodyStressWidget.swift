@@ -18,7 +18,7 @@ struct BodyStressProvider: TimelineProvider {
         let now = Date()
         let snapshot = WidgetCache.load()
         let start = StressTimeline(nil, calendar: StressTimeline.watchCalendar).slot(at: now).start
-        let expiry = snapshot?.capturedAt.addingTimeInterval(WidgetSnapshot.lifetime)
+        let expiry = snapshot?.expiresAt
         var dates = Set([now] + (1...WidgetSnapshot.capacity).map {
             start.addingTimeInterval(Double($0) * StressTimeline.interval)
         })

@@ -13,7 +13,7 @@ let package = Package(
         .target(name: "BodyStressCore", path: "Sources/BodyStressCore"),
         .target(name: "BodyStressHealthKit", dependencies: ["BodyStressCore"], path: "Sources/BodyStressHealthKit"),
         .target(name: "BodyStressTimeline", dependencies: ["BodyStressCore"]),
-        .executableTarget(name: "body-stress-parity", dependencies: ["BodyStressCore"], path: "Sources/body-stress-parity"),
+        .executableTarget(name: "body-stress-parity", dependencies: ["BodyStressCore", "BodyStressTimeline"], path: "Sources/body-stress-parity"),
         .testTarget(name: "BodyStressCoreTests", dependencies: ["BodyStressCore"], path: "Tests/BodyStressCoreTests"),
         .testTarget(name: "BodyStressTimelineTests", dependencies: ["BodyStressCore", "BodyStressTimeline"]),
     ]

@@ -27,13 +27,31 @@ public enum ReadingBand: String, Codable, Sendable, CaseIterable {
 }
 
 public struct TimelineSlot: Identifiable, Sendable {
+    public enum Exclusion: Sendable { case paused, asleep, workout }
     public let start: Date
     public let end: Date
     public let bin: Bin?
+    public let pulse: QuietPulse?
+    public let exclusion: Exclusion?
     public var id: Date { start }
     public var band: ReadingBand { ReadingBand(bin) }
+    public var title: String {
+        switch exclusion {
+        case .paused: "Recording paused"
+        case .asleep: "Recorded sleep"
+        case .workout: "Recorded workout"
+        case nil: band == .gap && pulse != nil ? "Quiet pulse only" : band.title
+        }
+    }
     public var explanation: String {
-        switch bin?.reason {
+        if let exclusion {
+            return switch exclusion {
+            case .paused: "Inside your pause-recording window."
+            case .asleep: "Overlaps a recorded sleep window."
+            case .workout: "Overlaps a recorded workout."
+            }
+        }
+        return switch bin?.reason {
         case "asleep": "Inside a recorded sleep window."
         case "workout": "Overlaps a recorded workout."
         case "active": "Movement was too high to score this reading."
@@ -45,10 +63,29 @@ public struct TimelineSlot: Identifiable, Sendable {
     }
 }
 
+public struct DaytimeCoverage: Equatable, Sendable {
+    public private(set) var eligible = 0
+    public private(set) var scored = 0
+    public private(set) var pulseOnly = 0
+
+    public init(_ slots: [TimelineSlot] = []) { for slot in slots { add(slot) } }
+
+    public mutating func add(_ slot: TimelineSlot) {
+        guard slot.exclusion == nil else { return }
+        eligible += 1
+        if slot.band != .gap { scored += 1 }
+        else if slot.pulse != nil { pulseOnly += 1 }
+    }
+}
+
 public struct StressTimeline: Sendable {
-    public static let interval: TimeInterval = 900
+    public static let interval = DaytimeAnalysis.interval
     public static let historyDays = 28
     private let bins: [Date: Bin]
+    private let pulse: [Date: QuietPulse]
+    private let slept: Set<Date>
+    private let workedOut: Set<Date>
+    private let hours: DaytimeHours?
     public let calendar: Calendar
 
     public static var watchCalendar: Calendar {
@@ -57,15 +94,26 @@ public struct StressTimeline: Sendable {
         return calendar
     }
 
-    public init(_ output: EngineOutput?, calendar: Calendar) {
+    public init(_ output: EngineOutput?, calendar: Calendar,
+                daytime: DaytimeAnalysis? = nil, hours: DaytimeHours? = nil) {
         self.calendar = calendar
-        bins = (output?.bins ?? []).reduce(into: [:]) { $0[Date(timeIntervalSince1970: $1.start)] = $1 }
+        pulse = daytime?.pulse ?? [:]
+        slept = daytime?.slept ?? []
+        workedOut = daytime?.workedOut ?? []
+        self.hours = hours
+        bins = (daytime?.stress.bins ?? output?.bins ?? []).reduce(into: [:]) { $0[Date(timeIntervalSince1970: $1.start)] = $1 }
     }
 
     public func slot(at time: Date) -> TimelineSlot {
-        let midnight = calendar.startOfDay(for: time)
-        let start = midnight.addingTimeInterval(floor(time.timeIntervalSince(midnight) / Self.interval) * Self.interval)
-        return TimelineSlot(start: start, end: start.addingTimeInterval(Self.interval), bin: bins[start])
+        let start = DaytimeAnalysis.windowStart(at: time, calendar: calendar)
+        let exclusion: TimelineSlot.Exclusion?
+        if hours?.contains(start, calendar: calendar) == false { exclusion = .paused }
+        else if slept.contains(start) { exclusion = .asleep }
+        else if workedOut.contains(start) { exclusion = .workout }
+        else { exclusion = nil }
+        return TimelineSlot(start: start, end: start.addingTimeInterval(Self.interval),
+                            bin: exclusion == nil ? bins[start] : nil,
+                            pulse: exclusion == nil ? pulse[start] : nil, exclusion: exclusion)
     }
 
     public func elapsed(day: Date, through now: Date) -> [TimelineSlot] {
@@ -91,11 +139,23 @@ public struct StressTimeline: Sendable {
     }
 
     public func widgetSnapshot(at now: Date) -> WidgetSnapshot {
+        var stop = now.addingTimeInterval(WidgetSnapshot.lifetime)
+        if let hours {
+            var boundary = slot(at: now).start
+            while boundary <= stop {
+                if !hours.contains(boundary, calendar: calendar) {
+                    stop = max(now, boundary)
+                    break
+                }
+                boundary = boundary.addingTimeInterval(Self.interval)
+            }
+        }
+        guard stop > now else { return WidgetSnapshot(capturedAt: now, marks: [], pauseAt: stop) }
         let entries = WidgetSnapshot.windowStarts(at: now, calendar: calendar).compactMap { date -> WidgetSnapshot.Mark? in
             let reading = slot(at: date)
             return reading.band == .gap ? nil : WidgetSnapshot.Mark(start: reading.start, band: reading.band)
         }
-        return WidgetSnapshot(capturedAt: now, marks: entries)
+        return WidgetSnapshot(capturedAt: now, marks: entries, pauseAt: stop)
     }
 }
 
@@ -108,13 +168,17 @@ public struct WidgetSnapshot: Codable, Sendable {
     }
     public let capturedAt: Date
     public let marks: [Mark]
+    private let pauseAt: Date?
     public static let capacity = 8     // Current bucket + seven preceding 15-minute buckets.
     public static let lifetime: TimeInterval = StressTimeline.interval * Double(capacity)
 
-    public init(capturedAt: Date, marks: [Mark]) {
+    public init(capturedAt: Date, marks: [Mark], pauseAt: Date? = nil) {
         self.capturedAt = capturedAt
         self.marks = Array(marks.suffix(Self.capacity))
+        self.pauseAt = pauseAt
     }
+
+    public var expiresAt: Date { min(pauseAt ?? .distantFuture, capturedAt.addingTimeInterval(Self.lifetime)) }
 
     static func windowStarts(at now: Date, calendar: Calendar) -> [Date] {
         let current = StressTimeline(nil, calendar: calendar).slot(at: now).start
@@ -123,7 +187,7 @@ public struct WidgetSnapshot: Codable, Sendable {
 
     public func visible(at now: Date, calendar: Calendar) -> [Mark?] {
         let starts = Self.windowStarts(at: now, calendar: calendar)
-        guard now >= capturedAt, now.timeIntervalSince(capturedAt) < Self.lifetime else {
+        guard now >= capturedAt, now < expiresAt else {
             return starts.map { _ in nil }
         }
         return starts.map { date in marks.last(where: { $0.start == date && $0.band != .gap }) }

@@ -82,7 +82,7 @@ class Config:
 
 # ----------------------------------------------------------------------------- inputs
 
-def load_inputs(db_path: Path = DB) -> dict:
+def load_inputs(db_path: Path = DB, *, watch_sleep_stages: bool = False) -> dict:
     """Normalized epoch-second inputs. HRV and HR must come from Watch hardware."""
     db = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)
     ep = lambda s: datetime.fromisoformat(s).timestamp()
@@ -112,9 +112,12 @@ def load_inputs(db_path: Path = DB) -> dict:
     effort = [[ep(s), ep(e), float(v)] for s, e, v in q(
         "SELECT start_date,end_date,value FROM health_items WHERE "
         "event_type='HKQuantityTypeIdentifierPhysicalEffort' AND start_date>=? ORDER BY start_date")]
-    sleep = [[ep(s), ep(e)] for s, e in q(
-        "SELECT start_date,end_date FROM health_items WHERE "
-        "event_type='HKCategoryTypeIdentifierSleepAnalysis' AND start_date>=? ORDER BY start_date")]
+    asleep_values = {f"HKCategoryValueSleepAnalysis{x}" for x in
+                     ("Asleep", "AsleepUnspecified", "AsleepCore", "AsleepDeep", "AsleepREM")}
+    sleep = [[ep(s), ep(e)] for s, e, stage in q(
+        "SELECT start_date,end_date,value FROM health_items WHERE "
+        "event_type='HKCategoryTypeIdentifierSleepAnalysis' AND start_date>=? ORDER BY start_date")
+             if not watch_sleep_stages or stage in asleep_values]
     workouts = [[ep(s), ep(e)] for s, e in q(
         "SELECT start_date,end_date FROM health_items WHERE element='Workout' AND start_date>=? "
         "ORDER BY start_date")]
@@ -636,7 +639,8 @@ def main():
     lk.set_defaults(fn=lookup)
     ex = sub.add_parser("export-inputs")
     ex.add_argument("path")
-    ex.set_defaults(fn=lambda a: Path(a.path).write_text(json.dumps(load_inputs())))
+    ex.add_argument("--watch-sleep-stages", action="store_true", help="Match the Watch adapter's asleep-only selection")
+    ex.set_defaults(fn=lambda a: Path(a.path).write_text(json.dumps(load_inputs(watch_sleep_stages=a.watch_sleep_stages))))
     sub.add_parser("selftest").set_defaults(fn=selftest)
     args = ap.parse_args()
     args.fn(args)
