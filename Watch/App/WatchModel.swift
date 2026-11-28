@@ -14,18 +14,21 @@ final class WatchModel {
     private var observers: [HKObserverQuery] = []
     private var refreshTask: Task<Void, Never>?
     private var needsRefresh = false
+    private var manualPending = false
+    private var scheduleRevision = 0
     private var lastTimeline: StressTimeline?
 
     private(set) var didRequest = false
     private(set) var connecting = false
     private(set) var lastChecked: Date?
-    private(set) var newestHRV: Date?
+    private(set) var newestDaytimeHRV: Date?
     private(set) var busy = false
     private(set) var readFailed = false
     private(set) var backgroundUnavailable = false
     private(set) var widgetProblem = false
     private(set) var shareWidget = false
-    private(set) var timeline = StressTimeline(nil, calendar: StressTimeline.watchCalendar)
+    private(set) var timeline: StressTimeline
+    private(set) var hours: DaytimeHours
 
     let isPreview: Bool = {
         #if DEBUG && targetEnvironment(simulator)
@@ -40,7 +43,30 @@ final class WatchModel {
 
     private init() {
         didRequest = defaults.bool(forKey: "didRequestHealthRead")
+        let savedHours = DaytimeHours(start: defaults.object(forKey: "trackingStartHour") as? Int ?? DaytimeHours.standard.start,
+                                      end: defaults.object(forKey: "trackingEndHour") as? Int ?? DaytimeHours.standard.end)
+        hours = savedHours
+        timeline = StressTimeline(nil, calendar: StressTimeline.watchCalendar, hours: savedHours)
         if !isPreview { shareWidget = WidgetCache.enabled }
+    }
+
+    func tracking(at now: Date) -> Bool { hours.contains(now, calendar: StressTimeline.watchCalendar) }
+
+    func setTrackingHours(start: Int, end: Int) {
+        guard start != end, (0..<24).contains(start), (0..<24).contains(end) else { return }
+        let updated = DaytimeHours(start: start, end: end)
+        guard updated != hours else { return }
+        hours = updated
+        scheduleRevision += 1
+        defaults.set(start, forKey: "trackingStartHour")
+        defaults.set(end, forKey: "trackingEndHour")
+        timeline = StressTimeline(nil, calendar: StressTimeline.watchCalendar, hours: updated)
+        lastTimeline = nil
+        lastChecked = nil
+        newestDaytimeHRV = nil
+        readFailed = false
+        if shareWidget { publishWidget(nil) }
+        Task { await refresh() }
     }
 
     func connect() async {
@@ -71,16 +97,20 @@ final class WatchModel {
         backgroundUnavailable = !(await source.enableReadingDelivery())
     }
 
-    func refresh() async {
-        guard didRequest, healthAvailable, !isPreview else { return }
+    func refresh(manual: Bool = false) async {
+        // The OS may still deliver an overnight observer wake; acknowledge it without reading.
+        guard didRequest, healthAvailable, !isPreview, manual || tracking(at: .now) else { return }
         needsRefresh = true
+        manualPending = manualPending || manual
         if let refreshTask { await refreshTask.value; return }
         let task = Task { @MainActor in
             busy = true
             defer { busy = false; refreshTask = nil }
             while needsRefresh {
                 needsRefresh = false
-                await read()
+                let explicit = manualPending
+                manualPending = false
+                if explicit || tracking(at: .now) { await read() }
             }
         }
         refreshTask = task
@@ -89,23 +119,26 @@ final class WatchModel {
 
     private func read() async {
         let now = Date()
-        var config = BodyStressConfig()
+        let hours = hours
+        let revision = scheduleRevision
         let calendar = StressTimeline.watchCalendar
-        config.timeZoneID = calendar.timeZone.identifier
-        let queryDays = StressTimeline.historyDays + config.historyDays + 1
+        let queryDays = StressTimeline.historyDays + BodyStressConfig().historyDays + 1
         guard let start = calendar.date(byAdding: .day, value: -queryDays, to: calendar.startOfDay(for: now)) else { return }
         do {
             let inputs = try await source.inputs(from: start, to: now)
-            let result = await Task.detached(priority: .utility) {
-                StressTimeline(BodyStressEngine.compute(inputs, config), calendar: calendar)
+            let (result, newest) = await Task.detached(priority: .utility) {
+                let analysis = DaytimeAnalysis.compute(inputs, hours: hours, calendar: calendar, through: now)
+                return (StressTimeline(nil, calendar: calendar, daytime: analysis, hours: hours), analysis.newestDaytimeHRV)
             }.value
+            guard revision == scheduleRevision else { return }
             timeline = result
             lastTimeline = result
-            newestHRV = inputs.rmssd.map { $0[1] }.max().map { Date(timeIntervalSince1970: $0) }
+            newestDaytimeHRV = newest
             lastChecked = now
             readFailed = false
-            if shareWidget { publishWidget(result.widgetSnapshot(at: now)) }
+            if shareWidget { publishWidget(tracking(at: .now) ? result.widgetSnapshot(at: now) : nil) }
         } catch {
+            guard revision == scheduleRevision else { return }
             readFailed = true
             // Keep the last explicit check time and data, but do not keep publishing it as current.
             if shareWidget { publishWidget(nil) }
@@ -127,7 +160,7 @@ final class WatchModel {
         }
         if !enabled {
             publishWidget(nil)
-        } else if let lastTimeline, let lastChecked, !readFailed,
+        } else if tracking(at: .now), let lastTimeline, let lastChecked, !readFailed,
                   Date().timeIntervalSince(lastChecked) < WidgetSnapshot.lifetime {
             publishWidget(lastTimeline.widgetSnapshot(at: lastChecked))
         } else {

@@ -1,3 +1,4 @@
+import BodyStressCore
 import BodyStressTimeline
 import SwiftUI
 
@@ -18,9 +19,10 @@ struct TodayScreen: View {
                     if model.isPreview { eyebrow("PREVIEW · NO HEALTH DATA", style.muted) }
                     if !model.isPreview {
                         Button {
-                            Task { await model.refresh() }
+                            Task { await model.refresh(manual: true) }
                         } label: {
-                            Label(model.busy ? "Checking…" : "Refresh", systemImage: "arrow.clockwise")
+                            Label(model.busy ? "Checking…" : model.tracking(at: max(clock, .now)) ? "Refresh" : "Refresh daytime data",
+                                  systemImage: "arrow.clockwise")
                         }
                         .disabled(model.busy)
                     }
@@ -53,12 +55,20 @@ struct TodayScreen: View {
     }
 
     private func today(_ now: Date) -> some View {
-        let slots = model.timeline.elapsed(day: now, through: now)
-        let scored = slots.filter { $0.band != .gap }
-        let latest = scored.last
-        let recent = Array(slots.suffix(24))
+        let elapsed = model.timeline.elapsed(day: now, through: now)
+        let slots = elapsed.filter { $0.exclusion != .paused }
+        let coverage = DaytimeCoverage(slots)
+        let latest = slots.last { $0.band != .gap }
+        let latestPulseOnly = slots.last { $0.band == .gap && $0.pulse != nil }
+        let recent = Array(elapsed.prefix { $0.start <= (slots.last?.start ?? .distantPast) }.suffix(24))
+        let tracking = model.tracking(at: now)
         return VStack(alignment: .leading, spacing: 8) {
             eyebrow("TODAY", style.tint)
+            if !tracking {
+                Label("Recording paused", systemImage: "moon").font(.footnote.weight(.semibold))
+                Text("Paused \(trackingHourLabel(model.hours.end))–\(trackingHourLabel(model.hours.start))")
+                    .font(.caption2).foregroundStyle(style.muted)
+            }
             if let latest {
                 NavigationLink(value: WatchRoute.detail(latest.start)) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -71,24 +81,35 @@ struct TodayScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
-            } else {
+            } else if tracking || coverage.eligible > 0 {
                 Text(model.busy && model.lastChecked == nil ? "Checking Health…" : "No scored window yet")
                     .font(.headline)
             }
+            if let pulseSlot = latestPulseOnly, let pulse = pulseSlot.pulse,
+               latest.map({ pulseSlot.start > $0.start }) ?? true {
+                NavigationLink(value: WatchRoute.detail(pulseSlot.start)) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label("Quiet pulse \(pulse.medianBPM.formatted(.number.precision(.fractionLength(0)))) bpm", systemImage: "heart")
+                            .font(.footnote.weight(.semibold))
+                        Text("\(timeLabel(pulseSlot.start)) · not a stress score")
+                            .font(.caption2).foregroundStyle(style.muted)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }.buttonStyle(.plain)
+            }
             if let start = recent.first?.start {
-                ReadingStrip(bands: recent.map(\.band), accent: style.tint, classic: style.classic)
-                Text("\(timeLabel(start)) – now")
+                ReadingStrip(bands: recent.map(\.band), accent: style.tint, classic: style.classic,
+                             pulseOnly: Set(recent.indices.filter { recent[$0].band == .gap && recent[$0].pulse != nil }))
+                Text("\(timeLabel(start)) – \(timeLabel(min(now, recent.last?.end ?? now)))")
                     .font(.caption2).foregroundStyle(style.muted)
             }
-            Text("\(scored.count) of \(slots.count) windows scored")
-                .font(.caption2).monospacedDigit().foregroundStyle(style.muted)
-                .accessibilityLabel("\(scored.count) of \(slots.count) elapsed windows scored today")
+            if coverage.eligible > 0 { CoverageLine(coverage: coverage, style: style) }
 
             if model.readFailed {
                 Text("Latest refresh failed. Earlier scores may be out of date.")
                     .font(.footnote).foregroundStyle(style.muted)
-            } else if model.newestHRV == nil && model.lastChecked != nil {
-                Text("No Recovery HRV was returned. Check device support and Health access.")
+            } else if model.newestDaytimeHRV == nil && model.lastChecked != nil {
+                Text("No Recovery HRV was found within eligible daytime windows.")
                     .font(.footnote).foregroundStyle(style.muted)
             }
         }
@@ -180,8 +201,15 @@ struct MomentScreen: View {
                     Text("\(timeLabel(focus.start)) – \(timeLabel(focus.end))")
                         .font(.system(.footnote, design: .monospaced).monospacedDigit())
                         .foregroundStyle(style.muted)
-                    Label(focus.band.title, systemImage: focus.band.glyph).font(.headline)
+                    Label(focus.title, systemImage: slotGlyph(focus)).font(.headline)
                     Text(focus.explanation).font(.footnote).foregroundStyle(style.muted)
+                    if focus.band == .gap, let pulse = focus.pulse {
+                        Text("Quiet pulse: \(pulse.medianBPM.formatted(.number.precision(.fractionLength(0)))) bpm")
+                            .font(.system(.footnote, design: .monospaced).monospacedDigit())
+                        Text(pulse.sampleCount == 1 ? "One still reading · not a stress score." :
+                            "\(pulse.sampleCount) still readings · not a stress score.")
+                            .font(.footnote).foregroundStyle(style.muted)
+                    }
                     if let bin = focus.bin, bin.zone != nil {
                         if let hrv = bin.rmssdMs {
                             Text("HRV \(hrv.formatted(.number.precision(.fractionLength(1)))) ms")
@@ -226,11 +254,10 @@ struct DayScreen: View {
             LazyVStack(alignment: .leading, spacing: 8) {
                 eyebrow("DAY TIMELINE", style.tint)
                 if model.timeline.lookupBounds(through: now).contains(date) {
-                    let slots = model.timeline.elapsed(day: date, through: now)
-                    let count = slots.filter { $0.band != .gap }.count
+                    let slots = model.timeline.elapsed(day: date, through: now).filter { $0.exclusion != .paused }
                     if model.readFailed { StaleNote(style: style) }
-                    Text("\(count) of \(slots.count) elapsed windows scored")
-                        .font(.footnote).monospacedDigit().foregroundStyle(style.muted)
+                    if slots.isEmpty { Text("No elapsed recording hours on this day.").font(.footnote) }
+                    else { CoverageLine(coverage: DaytimeCoverage(slots), style: style) }
                     ForEach(slots.reversed()) { slot in
                         NavigationLink(value: WatchRoute.detail(slot.start)) { SlotRow(slot: slot, style: style) }
                     }
@@ -259,9 +286,33 @@ private struct SlotRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             eyebrow(timeLabel(slot.start), style.muted)
-            Label(slot.band.title, systemImage: slot.band.glyph).font(.footnote)
+            Label(slot.title, systemImage: slotGlyph(slot)).font(.footnote)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private func slotGlyph(_ slot: TimelineSlot) -> String {
+    switch slot.exclusion {
+    case .paused, .asleep: "moon"
+    case .workout: "figure.walk"
+    case nil: slot.band == .gap && slot.pulse != nil ? "heart" : slot.band.glyph
+    }
+}
+
+private struct CoverageLine: View {
+    let coverage: DaytimeCoverage
+    let style: WatchStyle
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("\(coverage.scored) of \(coverage.eligible) tracking windows scored")
+            if coverage.pulseOnly > 0 {
+                Label("\(coverage.pulseOnly) more with pulse only", systemImage: "circle")
+            }
+        }
+        .font(.caption2).monospacedDigit().foregroundStyle(style.muted)
         .accessibilityElement(children: .combine)
     }
 }

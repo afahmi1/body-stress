@@ -1,10 +1,10 @@
 # Body Stress — Oura-style daytime stress on Apple Watch
 
-Prototype 0.3 · November 27, 2026 · Local only. The `ledger/` folder holds derived health data and is git-ignored. See [Watch build and validation](WATCH.md) for the standalone app.
+Prototype 0.4.1 · Local only. The `ledger/` folder holds derived health data and is git-ignored. See [Watch build and validation](WATCH.md) for the standalone app.
 
-A passive timeline of **when your body showed a stress response during quiet, awake moments**. It uses only what Apple Watch already saves to Health — no workout session, no extra sensor time, no ratings, no questionnaires. You use it after the fact to check a moment you remember against what your physiology was doing at the time.
+A passive daytime timeline of **what your Apple Watch recorded during quiet moments**. It uses only what the Watch already saves to Health — no workout session, no extra sensor time, no ratings, no questionnaires. It reports a relative Recovery HRV band when there is enough evidence; otherwise, it can show quiet pulse as separate context.
 
-**Verified so far:** the Python replay runs on your Apple Health export (2026-09-18 → 2026-10-25). The Swift engine matches it exactly: 3,648 bins, 91 episodes, 38 days; `swift test` and the replay self-test pass. The standalone Watch app was exercised on two Watch simulators, and the WidgetKit extension is embedded in the unsigned device build. **Not verified:** signed install, actual Smart Stack behavior, and live HealthKit delivery on the physical Watch.
+HealthKit grants access to saved samples; it does not give this app a way to force Recovery HRV collection or a 15-minute background refresh.[12][13][27] The Watch app is not a live alert, a diagnosis, or an Oura score. New releases need on-device validation for actual sample delivery and timing.
 
 ---
 
@@ -12,12 +12,12 @@ A passive timeline of **when your body showed a stress response during quiet, aw
 
 Most stress apps ask you to log how you feel. This one asks the Watch what your body did.
 
-- **Answers "was it my body, or my head?"** — for a moment you remember, it shows whether your quiet HRV and heart rate actually moved outside your own normal range, or stayed there. Both answers are informative.
+- **Lets you look up a moment** — see your HRV relative to comparable past readings, quiet pulse without a stress score, or why the window was not scored.
 - **Finds episodes you didn't notice** — sustained runs of stressed windows, graded by how unusual they were, so a bad afternoon shows up as one event instead of 20 disconnected readings.
 - **Gives each day a label** — stressful, restored, normal, or not enough data — using the same 25%-of-the-day rule Oura uses.
 - **Keeps it private and passive** — scoring runs on the Watch, the timeline stays on the device, and nothing is uploaded, alerted, or written back to Health or the journal.
 
-What it is not: a diagnosis, a measurement of felt stress, or an explanation of a cause. A drop in HRV while you sit still is a physiological fact. Caffeine, a meal, poor sleep, illness, posture and medication all produce the same signature.
+It does not measure how you felt or identify a cause. Not having a score does not mean you were calm.
 
 ## How it works
 
@@ -28,7 +28,7 @@ Six steps, all passive. Every threshold lives in `Config` / `BodyStressConfig` a
 | Signal | HealthKit type | Used for |
 |---|---|---|
 | Recovery HRV as RMSSD | `heartRateVariabilityRMSSD` (watchOS 27, Series 12 / Ultra 4) | the score itself; sampled while still, as often as every 5 minutes[12][13][20] |
-| Heart rate + motion context | `heartRate` with the sedentary tag | corroborating signal; untagged samples count as unknown[14] |
+| Heart rate + motion context | `heartRate` with the sedentary tag | corroborating signal and separate quiet-pulse context; untagged samples count as unknown[14] |
 | Physical effort | `physicalEffort` in METs | separating movement from stillness[45] |
 | Sleep stages | sleep samples, merged into windows | excluding asleep time |
 | Workouts | workout samples | excluding workouts, labelling post-workout stress |
@@ -79,10 +79,11 @@ A day is **stressful** or **restored** when at least 25% of its captured data fa
 
 ### On the Watch
 
-- **Today** — latest scored window, its time, recent bars, and how many elapsed windows had enough data. A gap is not evidence of calm.
-- **Look up a time** — pick a day and time within the past 28 days; see the matching window, nearby windows, or the whole day, with the HRV percentile, quiet heart rate, and movement context.
+- **Today** — see the latest scored window and recent coverage. A hollow dot means quiet pulse only, not a stress score. Coverage separates windows with HRV scores from the additional windows with pulse only; off-hours, recorded sleep, and recorded workouts do not count toward the denominator.
+- **Look up a time** — pick a time within the past 28 days. When a window has no score, it can show median BPM and sample count from Watch readings tagged sedentary, unless overlapping sleep/workout or contradictory movement data rule them out.[14] A window without either signal stays empty. No pulse value is carried into another window.
+- **Settings → Pause recording** — the app skips reading and scoring from 1 a.m. to 7 a.m. local Watch time by default; both ends are adjustable in whole hours. HRV inside the pause does not train the personal baseline. Recorded sleep windows are excluded at any hour. The schedule is not a live sleep detector.
 - **Smart Stack widget** — optional, off by default. Receives derived bands and window start times only, never raw HRV or heart rate, and checks opt-in before loading its cache.
-- **Refresh** — foreground refresh plus HealthKit observers with hourly-requested background delivery. watchOS decides when that actually runs, so this is a retrospective timeline, not a real-time alarm.
+- **Refresh** — foreground refresh plus HealthKit observers with hourly-requested background delivery. During the pause, automatic callbacks acknowledge the wake without reading or scoring. A manual refresh can backfill daytime results. The next automatic check depends on watchOS scheduling; Apple Watch's own background recording is not changed.[27]
 
 ### Two engines, one answer
 
@@ -96,21 +97,20 @@ The scoring logic exists twice, deliberately:
 ## Reading the result
 
 - **A strong or moderate episode** means your body showed a stress-like autonomic response while you were still. It cannot say why.
-- **"No stress response"** means your quiet readings stayed in your usual range. It does not mean the stress was imaginary — felt stress and physiological stress are loosely coupled. Campbell and Ehlert found significant links between cortisol and felt stress in only about 25% of the lab-stress studies they reviewed; a 2025 meta-analysis of 171 studies found cross-domain correlations generally weak.[39][40]
+- **Near your usual range** describes the available readings only, not how you felt. Campbell and Ehlert found significant links between cortisol and felt stress in only about 25% of the lab-stress studies they reviewed; a 2025 meta-analysis of 171 studies found cross-domain correlations generally weak.[39][40]
 - **Worry is physiological too.** Sustained HRV drops not explained by movement tracked worry and tension in daily life.[38] "In my head" and "in my body" are not opposites.
 - **"No verdict" is neither stress nor calm.** The Watch didn't get a usable quiet reading, and the app tells you which gate closed.
 
-## What your data showed
+## Audit daytime coverage locally
 
-38 days, 08:00–22:00, outside recorded sleep:
+Compare scored, pulse-only, and empty windows on a fixed date range. Use complete days fully covered by your export and pass the local IANA time zone. These counts measure availability, not scoring accuracy or live delivery. The audit uses the default hours and the Watch adapter’s asleep-stage selection. The exported JSON contains health measurements and must stay local.
 
-- **Coverage:** 396 of 2,087 fifteen-minute windows (19.0%) had a quiet, awake Recovery HRV reading with enough history. Most of the rest had no reading saved (1,203) or showed movement (305).
-- **Oura's neutral zone is narrower than the Watch's noise.** Quiet readings taken up to seven minutes apart typically differed by 6.0–9.0 ms (median over each rolling 21-day window). A ±3 ms zone labelled 179 of 396 windows stressed and only 38 neutral.
-- **Time of day matters more than one baseline allows.** With a single daytime baseline, 65% of afternoon windows (12:00–18:00) came out "stressed", against 22% in the morning. Ranking each window against your own readings at the same time of day gave 25% and 21%.
-- **Movement:** about half the scored windows (197 of 396) came within 15 minutes after movement. The engine compares those only with your other after-movement readings — a simple version of removing the movement-explained part of an HRV drop.[38]
-- **Episodes:** 91 stressed runs — 18 strong, 30 moderate, 41 weak, 2 within three hours of a workout. Day labels: 4 stressful, 7 restored, 21 normal, 6 without enough data.
-
-These are counts of physiological readings, not a measure of how stressed you felt.
+```sh
+mkdir -p ledger
+python3 replay/body_stress.py export-inputs ledger/inputs-watch.json --watch-sleep-stages
+swift build -c release --product body-stress-parity
+.build/release/body-stress-parity --daytime-coverage ledger/inputs-watch.json "$FROM_DAY" "$THROUGH_DAY" "$TIME_ZONE"
+```
 
 ## Build and run
 
@@ -119,7 +119,7 @@ These are counts of physiological readings, not a measure of how stressed you fe
 ```sh
 cd replay
 python3 body_stress.py replay                       # rebuild the ledger after a new Health import
-python3 body_stress.py lookup "2026-10-09 16:30"    # ±60 min around a moment you remember
+python3 body_stress.py lookup "$LOCAL_DATE_TIME"   # ±60 min; YYYY-MM-DD HH:MM
 python3 body_stress.py selftest                     # synthetic code checks
 ```
 

@@ -15,7 +15,8 @@ nonisolated enum WidgetCache {
     private static var file: URL? {
         guard let groupName else { return nil }
         return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupName)?
-            .appendingPathComponent("recent-bands-v1.json", isDirectory: false)
+            // V1 snapshots had no pause deadline. Never read them after the upgrade.
+            .appendingPathComponent("recent-bands-v2.json", isDirectory: false)
     }
 
     private static let consentKey = "shareRecentBands.v1"
